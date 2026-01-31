@@ -1,0 +1,85 @@
+﻿============================= test session starts =============================
+platform win32 -- Python 3.11.3, pytest-9.0.2, pluggy-1.6.0
+rootdir: C:\Users\rajya\Downloads\Langgraph_Tutorial\Projects\SaaS Form Filling App\form-filling-langgraph
+configfile: pytest.ini
+plugins: anyio-4.12.1, langsmith-0.6.6, asyncio-1.3.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collected 2 items
+
+tests\test_tools.py EE                                                   [100%]
+
+=================================== ERRORS ====================================
+_____________________ ERROR at setup of test_pdf_analyzer _____________________
+
+self = <Coroutine test_pdf_analyzer>
+
+    def setup(self) -> None:
+        runner_fixture_id = f"_{self._loop_scope}_scoped_runner"
+        if runner_fixture_id not in self.fixturenames:
+            self.fixturenames.append(runner_fixture_id)
+>       return super().setup()
+               ^^^^^^^^^^^^^^^
+
+venv\Lib\site-packages\pytest_asyncio\plugin.py:458: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+venv\Lib\site-packages\pytest_asyncio\plugin.py:730: in pytest_fixture_setup
+    return (yield)
+            ^^^^^
+tests\conftest.py:35: in sample_pdf_path
+    page.add_widget(widget)
+venv\Lib\site-packages\pymupdf\__init__.py:10634: in add_widget
+    widget._validate()
+venv\Lib\site-packages\pymupdf\__init__.py:9198: in _validate
+    self._checker()  # any field_type specific checks
+    ^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = Widget:(field_type=None script=None)
+
+    def _checker(self):
+        """Any widget type checks.
+        """
+        if self.field_type not in range(1, 8):
+>           raise ValueError("bad field type")
+E           ValueError: bad field type
+
+venv\Lib\site-packages\pymupdf\__init__.py:9081: ValueError
+______________________ ERROR at setup of test_pdf_filler ______________________
+
+self = <Coroutine test_pdf_filler>
+
+    def setup(self) -> None:
+        runner_fixture_id = f"_{self._loop_scope}_scoped_runner"
+        if runner_fixture_id not in self.fixturenames:
+            self.fixturenames.append(runner_fixture_id)
+>       return super().setup()
+               ^^^^^^^^^^^^^^^
+
+venv\Lib\site-packages\pytest_asyncio\plugin.py:458: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+venv\Lib\site-packages\pytest_asyncio\plugin.py:730: in pytest_fixture_setup
+    return (yield)
+            ^^^^^
+tests\conftest.py:35: in sample_pdf_path
+    page.add_widget(widget)
+venv\Lib\site-packages\pymupdf\__init__.py:10634: in add_widget
+    widget._validate()
+venv\Lib\site-packages\pymupdf\__init__.py:9198: in _validate
+    self._checker()  # any field_type specific checks
+    ^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = Widget:(field_type=None script=None)
+
+    def _checker(self):
+        """Any widget type checks.
+        """
+        if self.field_type not in range(1, 8):
+>           raise ValueError("bad field type")
+E           ValueError: bad field type
+
+venv\Lib\site-packages\pymupdf\__init__.py:9081: ValueError
+=========================== short test summary info ===========================
+ERROR tests/test_tools.py::test_pdf_analyzer - ValueError: bad field type
+ERROR tests/test_tools.py::test_pdf_filler - ValueError: bad field type
+============================== 2 errors in 8.03s ==============================

@@ -1,0 +1,34 @@
+# Core Framework
+fastapi
+uvicorn[standard]
+streamlit
+
+# LangChain & LangGraph
+langchain
+langchain-openai
+langgraph
+
+# PDF Processing
+PyMuPDF
+pypdf
+
+# Document Parsing
+llama-parse
+python-docx
+python-pptx
+
+# Utilities
+pydantic
+pydantic-settings
+python-multipart
+aiofiles
+
+# Database
+aiosqlite
+
+# Logging
+loguru
+
+# Testing
+pytest
+pytest-asyncio
