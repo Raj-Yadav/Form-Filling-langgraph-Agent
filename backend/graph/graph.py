@@ -18,9 +18,10 @@ from .routing import should_continue, should_parse_context
 def create_form_filling_graph() -> StateGraph:
     """
     Constructs the LangGraph workflow for form filling.
+
+    Returns:
+        StateGraph: The compiled state graph for the agent.
     """
-    
-    # Initialize graph
     workflow = StateGraph(AgentState)
     
     # Add nodes
@@ -34,7 +35,7 @@ def create_form_filling_graph() -> StateGraph:
     # Set entry point
     workflow.set_entry_point("analyze_pdf")
     
-    # Add edges
+    # Add conditional edges
     workflow.add_conditional_edges(
         "analyze_pdf",
         should_parse_context,
@@ -56,8 +57,9 @@ def create_form_filling_graph() -> StateGraph:
         }
     )
     
-    workflow.add_edge("tools", "agent")  # Loop back to agent after tool execution
-    workflow.add_edge("update_state", "agent")  # Loop back after state update
+    # Connect tool execution flow
+    workflow.add_edge("tools", "update_state")
+    workflow.add_edge("update_state", "agent")
     workflow.add_edge("finalize", END)
     
     logger.info("Form filling graph constructed")
@@ -66,7 +68,12 @@ def create_form_filling_graph() -> StateGraph:
 
 
 def compile_graph():
-    """Compile the graph for execution."""
+    """
+    Compile the graph for execution.
+
+    Returns:
+        CompiledGraph: The compiled application from the workflow.
+    """
     workflow = create_form_filling_graph()
     app = workflow.compile()
     

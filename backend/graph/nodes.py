@@ -3,6 +3,7 @@
 from typing import Dict, Any
 from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.messages import SystemMessage
 from loguru import logger
 
 from .state import AgentState
@@ -22,8 +23,21 @@ async def analyze_pdf_node(state: AgentState) -> Dict[str, Any]:
     Analyzes the uploaded PDF and extracts form fields.
     
     This is typically the first node executed after PDF upload.
+
+    Args:
+        state (AgentState): The current graph state.
+
+    Returns:
+        Dict[str, Any]: Updates for the state with extracted fields or errors.
     """
     logger.info(f"Analyzing PDF: {state['pdf_path']}")
+    
+    # Check if we already have fields (skip re-analysis to preserve data)
+    if state.get("form_fields") and len(state["form_fields"]) > 0:
+        logger.info("Form fields already present, skipping re-analysis")
+        return {
+            "current_operation": "idle"
+        }
     
     from ..tools.pdf_analyzer import PDFFormAnalyzer
     
@@ -46,6 +60,12 @@ async def analyze_pdf_node(state: AgentState) -> Dict[str, Any]:
 async def parse_context_node(state: AgentState) -> Dict[str, Any]:
     """
     Parses uploaded context files to extract relevant information.
+
+    Args:
+        state (AgentState): The current graph state.
+
+    Returns:
+        Dict[str, Any]: Updated state with parsed content.
     """
     logger.info(f"Parsing {len(state.get('context_files', []))} context files")
     
@@ -76,21 +96,19 @@ async def parse_context_node(state: AgentState) -> Dict[str, Any]:
 
 async def agent_node(state: AgentState) -> Dict[str, Any]:
     """
-    Main agent node: LLM reasoning and tool selection.
-    
-    This node decides what actions to take based on user input
-    and current state.
+    Decides actions based on user input and current state.
+
+    Args:
+        state (AgentState): The current graph state.
+
+    Returns:
+        Dict[str, Any]: The agent's response message.
     """
     logger.info("Agent node executing")
     
     # Build context-aware prompt
     system_prompt = _build_system_prompt(state)
     logger.info(f"System Prompt (truncated): {system_prompt[:200]}...")
-    
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", system_prompt),
-        MessagesPlaceholder(variable_name="messages"),
-    ])
     
     # Bind tools to LLM
     from ..tools import get_all_tools
@@ -100,13 +118,11 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
     
     llm_with_tools = llm.bind_tools(tools)
     
-    # Create chain
-    chain = prompt | llm_with_tools
+    # Create message list directly to avoid template parsing issues with JSON braces
+    messages = [SystemMessage(content=system_prompt)] + state["messages"]
     
     # Invoke
-    response = await chain.ainvoke({
-        "messages": state["messages"]
-    })
+    response = await llm_with_tools.ainvoke(messages)
     
     if hasattr(response, "tool_calls") and response.tool_calls:
         logger.info(f"Tool Calls: {response.tool_calls}")
@@ -120,8 +136,12 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
 async def tool_node(state: AgentState) -> Dict[str, Any]:
     """
     Executes tools requested by the agent.
-    
-    This node processes tool calls from the last agent message.
+
+    Args:
+        state (AgentState): The current graph state.
+
+    Returns:
+        Dict[str, Any]: The results of the tool executions.
     """
     logger.info("Tool node executing")
     
@@ -146,8 +166,6 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
     new_tool_results = [msg for msg in result["messages"] if is_tool_message(msg)]
     
     logger.info(f"Tool execution finished. Found {len(new_tool_results)} new tool results.")
-    if new_tool_results:
-        logger.info(f"First result type: {type(new_tool_results[0])}")
 
     return {
         "messages": result["messages"],
@@ -158,12 +176,19 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
 async def update_state_node(state: AgentState) -> Dict[str, Any]:
     """
     Updates the state based on tool execution results.
-    
-    Extracts filled field data and updates form_fields.
+
+    Extracts filled field data and updates form_fields in the state
+    based on the output of tools like form_data_extractor or pdf_filler.
+
+    Args:
+        state (AgentState): The current graph state.
+
+    Returns:
+        Dict[str, Any]: Updated form fields and PDF paths.
     """
     logger.info("Updating state based on tool results")
     
-    # Iterate through tool results in reverse to find the latest PDF fill operation
+    # Iterate through tool results in reverse to find the latest operation
     tool_results = state.get("tool_results", [])
     
     updated_fields = state["form_fields"]
@@ -178,33 +203,64 @@ async def update_state_node(state: AgentState) -> Dict[str, Any]:
             content = result.get("content", "")
             artifact = result.get("artifact")
         else:
-            # Assume it's an object (ToolMessage)
             result_name = getattr(result, "name", None)
             content = getattr(result, "content", "")
             artifact = getattr(result, "artifact", None)
         
-        logger.info(f"Checking result: name={result_name}, type={type(result)}")
-
-        if result_name == "pdf_form_filler":
-            logger.info(f"Found pdf_form_filler result: {str(content)[:100]}...")
+        if result_name in ["pdf_form_filler", "form_data_extractor"]:
             
             try:
                 # The tool output is likely a JSON string in 'content' or a dict in 'artifact'
-                tool_output = artifact if artifact else json.loads(content)
+                tool_output = artifact if artifact else (json.loads(content) if isinstance(content, str) else content)
                 
-                if tool_output.get("success"):
-                    # Update field values in state
-                    for filled_field in tool_output.get("filled_fields", []):
-                        field_name = filled_field["field"]
-                        new_value = filled_field["value"]
-                        
-                        for field in updated_fields:
-                            if field["name"] == field_name:
-                                field["value"] = new_value
-                                break
+                is_success = tool_output.get("success") if isinstance(tool_output, dict) else False
+                
+                if is_success:
+                    extracted_data = tool_output.get("extracted_data")
+                    filled_list = tool_output.get("filled_fields")
                     
-                    filled_pdf_path = tool_output.get("output_path")
-                    logger.info(f"Updated filled_pdf_path to: {filled_pdf_path}")
+                    if extracted_data:
+                        # Direct k:v mapping from extractor
+                        for key, value in extracted_data.items():
+                            key_lower = key.lower().strip()
+                            match_found = False
+                            
+                            # 1. Try exact match
+                            for field in updated_fields:
+                                if field["name"] == key:
+                                    field["value"] = value
+                                    match_found = True
+                                    break
+                                    
+                            # 2. Try case-insensitive comparison
+                            if not match_found:
+                                for field in updated_fields:
+                                    if field["name"].lower().strip() == key_lower:
+                                        field["value"] = value
+                                        match_found = True
+                                        break
+                                        
+                            # 3. Try partial/containment
+                            if not match_found:
+                                for field in updated_fields:
+                                    f_name = field["name"].lower().strip()
+                                    if key_lower in f_name or f_name in key_lower:
+                                        field["value"] = value
+                                        match_found = True
+                                        break
+                                     
+                    elif filled_list:
+                         # List of dicts from filler
+                         for filled_field in filled_list:
+                            field_name = filled_field["field"]
+                            new_value = filled_field["value"]
+                            
+                            for field in updated_fields:
+                                if field["name"] == field_name:
+                                    field["value"] = new_value
+                                    break
+                    
+                    filled_pdf_path = tool_output.get("output_path") # Only for filler
                     
                     # We found the latest fill result, so we can stop looking
                     break
@@ -225,15 +281,17 @@ async def update_state_node(state: AgentState) -> Dict[str, Any]:
 async def finalize_node(state: AgentState) -> Dict[str, Any]:
     """
     Finalizes the workflow and prepares output.
+
+    Args:
+        state (AgentState): The current graph state.
+
+    Returns:
+        Dict[str, Any]: Final messages and operation status.
     """
     logger.info("Finalizing workflow")
     
-    # Check if we actually filled a PDF
     filled_pdf = state.get("filled_pdf_path")
     messages = state["messages"]
-    
-    # If the last message was a question (no tool call), we shouldn't say "Complete".
-    # But usually, if we are here, 'should_continue' returned 'end'.
     
     additional_messages = []
     
@@ -253,7 +311,11 @@ async def finalize_node(state: AgentState) -> Dict[str, Any]:
 
 
 def _build_system_prompt(state: AgentState) -> str:
-    """Build dynamic system prompt based on current state."""
+    """
+    Build dynamic system prompt based on current state.
+    
+    Includes PDF form fields and context file content in the prompt.
+    """
     
     prompt = f"""You are an AI assistant that helps fill PDF forms based on user instructions.
     
@@ -273,23 +335,23 @@ Current Form Fields:
     if state.get("context_files"):
         prompt += "\n\nAvailable Context Information:\n"
         for ctx in state["context_files"]:
-            prompt += f"\n=== {ctx['filename']} (Path: {ctx['path']}) ===\n{ctx['content'][:500]}...\n"
+            prompt += f"\n=== {ctx['filename']} (Path: {ctx['path']}) ===\n{ctx['content'][:8000]}...\n"
     
     prompt += """
     
     Instructions:
-    1. Analyze the user's request.
-    2. Map user values to the closest matching Form Field names.
-    3. The tool 'pdf_form_filler' has built-in fuzzy matching, so you don't need to be exact.
-    4. EXECUTE the 'pdf_form_filler' tool IMMEDIATELY for any fields you can fill.
-    5. DO NOT ask for confirmation. JUST DO IT.
-    6. If a requested field (e.g., "Name") assumes a semantic match (e.g., "Student Name" or "Full Name"), fill it.
-    7. Only ask questions if you truly cannot find any relevant field.
-    8. Do NOT provide a download link in your final response. The user has a UI button for that.
+    1. Analyze the user's request AND the "Available Context Information" above.
+    2. Your GOAL is to map values from the User Request or Context Information into the "Current Form Fields".
+    3. Use the 'form_data_extractor' tool to SAVE these values.
+    4. Call 'form_data_extractor' with argument 'fields' which is a LIST of objects: [{"name": "Field Name", "value": "Value"}].
+    5. EXAMPLE: extract_data(fields=[{"name": "Student Name", "value": "John Doe"}])
+    6. EXECUTE 'form_data_extractor' IMMEDIATELY once you have identified matching fields from the context or user request.
+    7. Do NOT ask for confirmation if the data is available in the context. Extract it.
+    8. Do NOT provide a download link. The user will review the data in the UI first.
     
     Available Tools:
-    - pdf_form_filler: Fill PDF form fields (USE THIS)
-    - document_parser: Parse context files
+    - form_data_extractor: Extract and structure data for review (USE THIS to save data)
+    - document_parser: Parse context files (Use this if context is not yet visible)
     """
     
     return prompt

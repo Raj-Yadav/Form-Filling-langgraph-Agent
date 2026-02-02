@@ -2,7 +2,6 @@
 
 from typing import Any, Dict, Optional
 from pydantic import BaseModel, Field
-import os
 from loguru import logger
 
 from .base import BaseFormFillingTool
@@ -51,7 +50,16 @@ class DocumentParser(BaseFormFillingTool):
             logger.info("LlamaParse initialized")
     
     async def _arun(self, file_path: str, file_type: str) -> Dict[str, Any]:
-        """Parse document and extract text."""
+        """
+        Parse document and extract text.
+
+        Args:
+            file_path (str): Path to the documents.
+            file_type (str): Type of file (pdf, docx, pptx).
+
+        Returns:
+            Dict[str, Any]: Result containing extracted text.
+        """
         try:
             file_type = file_type.lower().lstrip('.')
             
@@ -82,11 +90,9 @@ class DocumentParser(BaseFormFillingTool):
     async def _parse_pdf(self, file_path: str) -> str:
         """Parse PDF using LlamaParse or fallback."""
         if self.llama_parser:
-            # Use LlamaParse for advanced extraction
             documents = await self.llama_parser.aload_data(file_path)
             return "\n\n".join([doc.text for doc in documents])
         else:
-            # Fallback to PyMuPDF
             import fitz
             doc = fitz.open(file_path)
             text = "\n\n".join([page.get_text() for page in doc])
@@ -119,11 +125,19 @@ class DocumentParser(BaseFormFillingTool):
     
     async def _parse_image(self, file_path: str) -> str:
         """Parse image (placeholder - requires OCR)."""
-        # Requires pytesseract or cloud OCR
         logger.warning("Image parsing not fully implemented")
         return f"[Image content from {file_path} - OCR not configured]"
     
     def _run(self, file_path: str, file_type: str) -> Dict[str, Any]:
-        """Sync wrapper."""
+        """
+        Sync wrapper for tool execution.
+
+        Args:
+            file_path (str): File path.
+            file_type (str): File type.
+
+        Returns:
+            Dict[str, Any]: Execution result.
+        """
         import asyncio
         return asyncio.run(self._arun(file_path, file_type))

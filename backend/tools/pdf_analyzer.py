@@ -1,6 +1,6 @@
 """Tool for analyzing PDF forms and extracting fields."""
 
-from typing import Any, Dict, List
+from typing import Any, Dict
 from pydantic import BaseModel, Field
 import fitz  # PyMuPDF
 from loguru import logger
@@ -24,7 +24,15 @@ class PDFFormAnalyzer(BaseFormFillingTool):
     args_schema: type[BaseModel] = PDFAnalyzerInput
     
     async def _arun(self, pdf_path: str) -> Dict[str, Any]:
-        """Extract form fields from PDF."""
+        """
+        Extract form fields from PDF.
+
+        Args:
+            pdf_path (str): Path to the PDF file.
+
+        Returns:
+            Dict[str, Any]: Analysis result containing extracted fields.
+        """
         try:
             doc = fitz.open(pdf_path)
             fields = []
@@ -64,6 +72,14 @@ class PDFFormAnalyzer(BaseFormFillingTool):
             return self._handle_error(e)
     
     def _run(self, pdf_path: str) -> Dict[str, Any]:
-        """Sync wrapper (not recommended)."""
+        """
+        Sync wrapper for tool execution.
+
+        Args:
+            pdf_path (str): Path to the PDF file.
+
+        Returns:
+            Dict[str, Any]: Execution result.
+        """
         import asyncio
         return asyncio.run(self._arun(pdf_path))

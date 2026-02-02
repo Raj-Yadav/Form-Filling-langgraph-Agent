@@ -3,390 +3,480 @@
 import streamlit as st
 import requests
 import json
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Union
 from pathlib import Path
 import time
+import uuid
 
 # Configuration
 BACKEND_URL = "http://localhost:8000"
 
-# Page config
-st.set_page_config(
-    page_title="AI PDF Form Filler",
-    page_icon="📄",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
+# --- State Management ---
 
-
-# Session state initialization
-if "session_id" not in st.session_state:
-    st.session_state.session_id = None
-if "form_fields" not in st.session_state:
-    st.session_state.form_fields = []
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "pdf_uploaded" not in st.session_state:
-    st.session_state.pdf_uploaded = False
-
-
-def create_session() -> str:
-    """Create a new backend session."""
-    try:
-        response = requests.post(f"{BACKEND_URL}/sessions", json={})
-        response.raise_for_status()
-        return response.json()["session_id"]
-    except Exception as e:
-        st.error(f"Failed to connect to backend: {e}")
-        return None
-
-
-def upload_pdf(session_id: str, pdf_file) -> Dict[str, Any]:
-    """Upload PDF to backend."""
-    files = {"file": (pdf_file.name, pdf_file, "application/pdf")}
-    response = requests.post(
-        f"{BACKEND_URL}/sessions/{session_id}/upload-pdf",
-        files=files
-    )
-    response.raise_for_status()
-    return response.json()
-
-
-def upload_context_file(session_id: str, context_file):
-    """Upload context file to backend."""
-    files = {"file": (context_file.name, context_file)}
-    response = requests.post(
-        f"{BACKEND_URL}/sessions/{session_id}/upload-context",
-        files=files
-    )
-    response.raise_for_status()
-    return response.json()
-
-
-def stream_message(session_id: str, message: str):
-    """Stream message to agent and yield events."""
-    payload = {
-        "session_id": session_id,
-        "message": message
-    }
+class SessionState:
+    """Helper to manage strictly typed session state."""
     
-    with requests.post(
-        f"{BACKEND_URL}/sessions/{session_id}/stream",
-        json=payload,
-        stream=True
-    ) as response:
-        response.raise_for_status()
+    @staticmethod
+    def initialize():
+        """
+        Initialize default session state keys if missing.
+        """
+        default_state = {
+            "session_id": None,
+            "form_fields": [],
+            "messages": [],
+            "pdf_uploaded": False,
+            "data_version": 0,  # Increments on backend updates to force widget refresh
+            "processing": False
+        }
         
-        for line in response.iter_lines():
-            if line:
-                line = line.decode('utf-8')
-                if line.startswith("data: "):
-                    data_str = line[6:]
-                    try:
-                        yield json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
+        for key, value in default_state.items():
+            if key not in st.session_state:
+                st.session_state[key] = value
 
-
-def download_filled_pdf(session_id: str) -> bytes:
-    """Download filled PDF."""
-    response = requests.get(f"{BACKEND_URL}/sessions/{session_id}/download")
-    response.raise_for_status()
-    return response.content
-
-
-# Main UI
-st.title("🤖 AI-Powered PDF Form Filler")
-st.markdown("Fill PDF forms using natural language instructions")
-
-# Sidebar
-with st.sidebar:
-    st.header("📋 Instructions")
-    st.markdown("""
-    1. **Upload PDF**: Upload a fillable PDF form
-    2. **Add Context** (Optional): Upload reference documents
-    3. **Chat**: Tell the AI what to fill in the form
-    4. **Download**: Get your filled PDF
-    """)
-    
-    st.divider()
-    
-    # Session management
-    if st.button("🔄 New Session"):
-        new_id = create_session()
-        if new_id:
-            st.session_state.session_id = new_id
-            st.session_state.form_fields = []
-            st.session_state.messages = []
-            st.session_state.pdf_uploaded = False
-            st.success(f"Session created: {st.session_state.session_id[:8]}...")
-    
-    if st.session_state.session_id:
-        st.info(f"Session: `{st.session_state.session_id[:8]}...`")
-
-
-# Initialize session if needed
-if not st.session_state.session_id:
-    new_id = create_session()
-    if new_id:
-        st.session_state.session_id = new_id
-        st.success("✅ Session initialized!")
-    else:
-        st.warning("⚠️ Backend not available. Please ensure the server is running.")
-
-
-# Main content area
-if st.session_state.session_id:
-    col1, col2 = st.columns([1, 1])
-    
-    with col1:
-        st.subheader("📄 PDF Upload")
+    @staticmethod
+    def get(key: str, default=None):
+        """
+        Get value from session state.
         
-        pdf_file = st.file_uploader(
-            "Upload PDF Form",
-            type=["pdf"],
-            help="Upload a fillable PDF form"
-        )
-        
-        if pdf_file and not st.session_state.pdf_uploaded:
-            with st.spinner("Analyzing PDF..."):
-                try:
-                    result = upload_pdf(st.session_state.session_id, pdf_file)
-                    st.session_state.form_fields = result["fields"]
-                    st.session_state.pdf_uploaded = True
-                    st.success(f"✅ Found {result['field_count']} form fields!")
-                except Exception as e:
-                    st.error(f"Error uploading PDF: {e}")
-        
-        # Display form fields
-        if st.session_state.form_fields:
-            st.subheader("📝 Form Fields")
+        Args:
+            key (str): State key.
+            default: Default value if missing.
             
-            with st.expander("View All Fields", expanded=False):
-                for field in st.session_state.form_fields:
-                    st.markdown(f"**{field['name']}** ({field['type']})")
-                    st.caption(f"Current value: `{field.get('value', '(empty)')}`")
-                    st.divider()
+        Returns:
+            Any: The state value.
+        """
+        return st.session_state.get(key, default)
+
+    @staticmethod
+    def update_form_fields(new_fields: List[Dict]):
+        """
+        Update form fields and increment version to force UI refresh.
         
-        # Context files upload
-        st.subheader("📎 Context Files (Optional)")
-        context_files = st.file_uploader(
-            "Upload reference documents",
-            type=["pdf", "docx", "pptx", "jpg", "png"],
-            accept_multiple_files=True,
-            help="Upload documents to extract information from"
-        )
+        Args:
+            new_fields (List[Dict]): List of field objects.
+        """
+        st.session_state.form_fields = new_fields
+        st.session_state.data_version += 1
         
-        if context_files:
-            for ctx_file in context_files:
-                if st.button(f"Upload {ctx_file.name}", key=f"upload_{ctx_file.name}"):
-                    with st.spinner(f"Uploading {ctx_file.name}..."):
-                        try:
-                            upload_context_file(st.session_state.session_id, ctx_file)
-                            st.success(f"✅ Uploaded {ctx_file.name}")
-                        except Exception as e:
-                            st.error(f"Error: {e}")
+    @staticmethod
+    def add_message(role: str, content: str, steps: List[Dict] = None):
+        """
+        Add a message to the session history.
+        
+        Args:
+            role (str): Sender role (user/assistant).
+            content (str): Message text.
+            steps (List[Dict]): Optional execution steps/logs.
+        """
+        st.session_state.messages.append({
+            "role": role,
+            "content": content,
+            "steps": steps
+        })
+
+# --- API Interaction ---
+
+class BackendAPI:
+    """Encapsulates all backend communication."""
     
+    @staticmethod
+    def create_session() -> Optional[str]:
+        """
+        Create a new session on the backend.
+        
+        Returns:
+            Optional[str]: Session ID if successful.
+        """
+        try:
+            response = requests.post(f"{BACKEND_URL}/sessions", json={}, timeout=5)
+            response.raise_for_status()
+            return response.json()["session_id"]
+        except Exception as e:
+            st.error(f"Failed to connect to backend: {e}")
+            return None
+
+    @staticmethod
+    def get_state(session_id: str) -> Optional[Dict]:
+        """
+        Fetch current session state.
+        
+        Args:
+            session_id (str): The session ID.
+            
+        Returns:
+            Optional[Dict]: State dictionary or None.
+        """
+        try:
+            response = requests.get(f"{BACKEND_URL}/sessions/{session_id}")
+            response.raise_for_status()
+            return response.json()
+        except Exception as e:
+            st.error(f"Failed to fetch state: {e}")
+            return None
+
+    @staticmethod
+    def upload_pdf(session_id: str, pdf_file) -> Optional[Dict]:
+        """
+        Upload PDF form.
+        
+        Args:
+            session_id (str): Session ID.
+            pdf_file: File object.
+            
+        Returns:
+            Optional[Dict]: Response with extraction results.
+        """
+        try:
+            files = {"file": (pdf_file.name, pdf_file, "application/pdf")}
+            response = requests.post(f"{BACKEND_URL}/sessions/{session_id}/upload-pdf", files=files)
+            response.raise_for_status()
+            return response.json()
+        except Exception as e:
+            st.error(f"Upload failed: {e}")
+            return None
+
+    @staticmethod
+    def upload_context(session_id: str, context_file) -> bool:
+        """
+        Upload context document.
+        
+        Args:
+            session_id (str): Session ID.
+            context_file: File object.
+            
+        Returns:
+            bool: True if successful.
+        """
+        try:
+            files = {"file": (context_file.name, context_file)}
+            response = requests.post(f"{BACKEND_URL}/sessions/{session_id}/upload-context", files=files)
+            response.raise_for_status()
+            return True
+        except Exception as e:
+            st.error(f"Context upload failed: {e}")
+            return False
+
+    @staticmethod
+    def generate_pdf(session_id: str, field_values: Dict) -> Optional[str]:
+        """
+        Trigger PDF generation.
+        
+        Args:
+            session_id (str): Session ID.
+            field_values (Dict): Confirmed field values.
+            
+        Returns:
+            Optional[str]: Path to generated PDF.
+        """
+        try:
+            response = requests.post(
+                f"{BACKEND_URL}/sessions/{session_id}/generate-pdf",
+                json={"field_values": field_values}
+            )
+            response.raise_for_status()
+            data = response.json()
+            if data.get("success"):
+                return data.get("path")
+            return None
+        except Exception as e:
+            st.error(f"Generation failed: {e}")
+            return None
+            
+    @staticmethod
+    def download_pdf(session_id: str) -> Optional[bytes]:
+        """
+        Download final PDF.
+        
+        Args:
+            session_id (str): Session ID.
+            
+        Returns:
+            Optional[bytes]: PDF file content.
+        """
+        try:
+            response = requests.get(f"{BACKEND_URL}/sessions/{session_id}/download")
+            response.raise_for_status()
+            return response.content
+        except Exception as e:
+            st.error(f"Download failed: {e}")
+            return None
+
+    @staticmethod
+    def stream_chat(session_id: str, message: str):
+        """
+        Stream chat response from backend (SSE).
+        
+        Args:
+            session_id (str): Session ID.
+            message (str): User message.
+            
+        Yields:
+            Dict: Stream events.
+        """
+        payload = {"session_id": session_id, "message": message}
+        try:
+            with requests.post(f"{BACKEND_URL}/sessions/{session_id}/stream", json=payload, stream=True) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if line:
+                        line = line.decode('utf-8')
+                        if line.startswith("data: "):
+                            yield json.loads(line[6:])
+        except Exception as e:
+            yield {"event_type": "error", "data": {"error": str(e)}}
+
+# --- UI Components ---
+
+class Sidebar:
+    """Manages the sidebar UI layout and instruction rendering."""
     
-    with col2:
+    def render(self):
+        """Render sidebar elements."""
+        with st.sidebar:
+            st.header("📋 Instructions")
+            st.markdown("""
+            1. **Upload PDF**: Upload a fillable PDF form
+            2. **Add Context** (Optional): Upload reference documents
+            3. **Chat**: Tell the AI what to fill in the form
+            4. **Download**: Get your filled PDF
+            """)
+            st.divider()
+            
+            if st.button("🔄 New Session", use_container_width=True):
+                new_id = BackendAPI.create_session()
+                if new_id:
+                    st.session_state.session_id = new_id
+                    st.session_state.form_fields = []
+                    st.session_state.messages = []
+                    st.session_state.pdf_uploaded = False
+                    st.session_state.data_version = 0
+                    st.success("New session started!")
+                    time.sleep(1)
+                    st.rerun()
+
+            if st.session_state.session_id:
+                st.caption(f"Session: `{st.session_state.session_id[:8]}...`")
+
+class FormEditor:
+    """Manages the form field review and editing interface."""
+    
+    def render(self):
+        """Render the form fields editor."""
+        st.subheader("📝 Review & Edit Form Data")
+        
+        if not st.session_state.form_fields:
+            st.info("No fields detected yet. Upload a PDF first.")
+            return
+
+        st.caption("Verify and edit the extracted data below.")
+        
+        # Versioning forces widget refresh on backend state change
+        version = st.session_state.data_version
+        
+        with st.expander("Form Fields", expanded=True):
+            updated_fields = []
+            
+            for idx, field in enumerate(st.session_state.form_fields):
+                col1, col2 = st.columns([1, 2])
+                field_name = field['name']
+                safe_key = f"f_{idx}_{field_name}_{version}"
+                
+                with col1:
+                    st.markdown(f"**{field_name}**")
+                    st.caption(f"Type: {field['type']}")
+                
+                with col2:
+                    current_val = field.get('value', '')
+                    if current_val is None:
+                        current_val = ""
+                        
+                    # Handle Checkboxes
+                    if field['type'] == 'Btn': 
+                        is_checked = str(current_val).lower() in ['true', 'yes', 'on', '1', 'check']
+                        new_val = st.checkbox(
+                            "Checked", 
+                            value=is_checked, 
+                            key=safe_key
+                        )
+                        field['value'] = "Yes" if new_val else "Off"
+                    # Handle Text
+                    else:
+                        new_val = st.text_input(
+                            "Value",
+                            value=str(current_val),
+                            key=safe_key,
+                            label_visibility="collapsed"
+                        )
+                        field['value'] = new_val
+                
+                updated_fields.append(field)
+                st.divider()
+            
+            # Sync changes back to session state immediately
+            st.session_state.form_fields = updated_fields
+
+class ChatInterface:
+    """Manages the chat history and input interface."""
+
+    def render(self):
+        """Render the chat UI."""
         st.subheader("💬 Chat with AI")
         
-        # Chat container
-        chat_container = st.container()
-        
-        with chat_container:
-            # Display messages
-            for msg in st.session_state.messages:
-                with st.chat_message(msg["role"]):
-                    # Show thinking process if available
-                    if "steps" in msg and msg["steps"]:
-                        with st.status("Thinking Process", state="complete", expanded=False):
-                            for step in msg["steps"]:
-                                if step["type"] == "log":
-                                    st.write(step["content"])
-                                elif step["type"] == "tool":
-                                    st.write(f"🛠️ Tool executed: `{step['name']}`")
-                                    with st.expander(f"Details: {step['name']}"):
-                                        st.json(step["details"])
-                    
-                    st.markdown(msg["content"])
-        
-        # Chat input
-        if prompt := st.chat_input(
-            "Tell me what to fill in the form...",
-            disabled=not st.session_state.pdf_uploaded
-        ):
-            # Add user message
-            st.session_state.messages.append({"role": "user", "content": prompt})
+        # Display History
+        for msg in st.session_state.messages:
+            with st.chat_message(msg["role"]):
+                if msg.get("steps"):
+                    with st.status("Thinking Process", state="complete", expanded=False):
+                        for step in msg["steps"]:
+                            if step["type"] == "log":
+                                st.write(step["content"])
+                            elif step["type"] == "tool":
+                                st.write(f"🛠️ Tool: `{step['name']}`")
+                                with st.expander("Details"):
+                                    st.json(step["details"])
+                st.markdown(msg["content"])
+
+        # Input
+        if prompt := st.chat_input("Tell me what to fill...", disabled=not st.session_state.pdf_uploaded):
             
+            # User Message
+            SessionState.add_message("user", prompt)
             with st.chat_message("user"):
                 st.markdown(prompt)
             
-            # Get AI response
+            # Assistant Response
             with st.chat_message("assistant"):
-                message_placeholder = st.empty()
-                full_response = ""
-                steps = []
+                self._handle_response(prompt)
                 
-                with st.status("Thinking...", expanded=True) as status:
-                    try:
-                        for event in stream_message(st.session_state.session_id, prompt):
-                            event_type = event.get("event_type")
-                            data = event.get("data", {})
-                            
-                            if event_type == "update":
-                                # Handle graph updates
-                                for node_name, node_output in data.items():
-                                    status.write(f"**Node**: `{node_name}`")
-                                    steps.append({"type": "log", "content": f"**Node**: `{node_name}`"})
-                                    
-                                    if node_name == "agent":
-                                        # Extract message content if available
-                                        messages = node_output.get("messages", [])
-                                        if messages:
-                                            last_msg = messages[-1]
-                                            content = last_msg.get("content", "")
-                                            if content:
-                                                full_response = content
-                                                message_placeholder.markdown(full_response)
-                                                
-                                    elif node_name == "tools":
-                                        tool_results = node_output.get("tool_results", [])
-                                        for res in tool_results:
-                                            tool_name = res.get('name', 'Unknown')
-                                            label = f"🛠️ Tool executed: `{tool_name}`"
-                                            status.write(label)
-                                            with st.expander(f"Details: {tool_name}"):
-                                                st.json(res)
-                                            
-                                            steps.append({
-                                                "type": "tool", 
-                                                "name": tool_name,
-                                                "details": res
-                                            })
-
-                                            # Update form fields directly from tool output if available
-                                            # This ensures UI updates even if update_state node is skipped
-                                            if tool_name == "pdf_form_filler":
-                                                try:
-                                                    # Content might be a string JSON or already a dict/artifact
-                                                    content = res.get("content", "")
-                                                    artifact = res.get("artifact")
-                                                    
-                                                    tool_output = artifact if artifact else (json.loads(content) if isinstance(content, str) else content)
-                                                    
-                                                    # DEBUG LOGGING
-                                                    # status.write(f"Debug: Tool output keys: {tool_output.keys() if isinstance(tool_output, dict) else 'Not dict'}")
-                                                    
-                                                    if isinstance(tool_output, dict) and tool_output.get("success"):
-                                                        filled = tool_output.get("filled_fields", [])
-                                                        status.write(f"🔍 Found {len(filled)} filled fields in response")
-                                                        
-                                                        if filled:
-                                                            # Update local session state fields
-                                                            current_fields = st.session_state.form_fields
-                                                            updated_count = 0
-                                                            
-                                                            for filled_item in filled:
-                                                                fname = filled_item["field"]
-                                                                fval = filled_item["value"]
-                                                                
-                                                                for field in current_fields:
-                                                                    if field["name"] == fname:
-                                                                        field["value"] = fval
-                                                                        updated_count += 1
-                                                                        break
-                                                            
-                                                            st.session_state.form_fields = current_fields
-                                                            status.write(f"✅ Updated {updated_count} fields in session state")
-                                                except Exception as e:
-                                                    status.write(f"⚠️ Error parsing tool output: {e}")
-                                                    pass
-                                            
-                                    elif node_name == "analyze_pdf":
-                                        msg = "📄 Analyzed PDF form fields"
-                                        status.write(msg)
-                                        steps.append({"type": "log", "content": msg})
-                                        
-                                    elif node_name == "update_state":
-                                        msg = "💾 Updating session state"
-                                        status.write(msg)
-                                        steps.append({"type": "log", "content": msg})
-                                        
-                                        if "form_fields" in node_output:
-                                            st.session_state.form_fields = node_output["form_fields"]
-                                            msg2 = "✅ Form data updated"
-                                            status.write(msg2)
-                                            steps.append({"type": "log", "content": msg2})
-                                            
-                                        if "filled_pdf_path" in node_output:
-                                            msg3 = "✅ PDF Fill Completed!"
-                                            status.write(msg3)
-                                            steps.append({"type": "log", "content": msg3})
-                                            
-                            elif event_type == "error":
-                                status.update(label="Error", state="error", expanded=True)
-                                st.error(data.get("error"))
-                                steps.append({"type": "log", "content": f"❌ Error: {data.get('error')}"})
-                                
-                        status.update(label="Complete", state="complete", expanded=False)
-                        
-                        # Add assistant message to history with steps
-                        st.session_state.messages.append({
-                            "role": "assistant",
-                            "content": full_response or "Task processing complete.",
-                            "steps": steps
-                        })
-                        
-                        # Refresh form fields (handled by next rerun or separate call if needed)
-                         # We might want to fetch the final state separately if not fully in stream
-                        
-                    except Exception as e:
+    def _handle_response(self, prompt: str):
+        """Handle the streaming response from the backend."""
+        message_placeholder = st.empty()
+        full_response = ""
+        steps = []
+        
+        with st.status("Thinking...", expanded=True) as status:
+            try:
+                for event in BackendAPI.stream_chat(st.session_state.session_id, prompt):
+                    event_type = event.get("event_type")
+                    data = event.get("data", {})
+                    
+                    if event_type == "update":
+                        self._process_graph_update(data, status, steps, message_placeholder)
+                    elif event_type == "error":
                         status.update(label="Error", state="error")
-                        st.error(f"Error: {e}")
-            
-            # Rerun to update chat
-            st.rerun()
-    
-    
-    # Download section
-    if st.session_state.pdf_uploaded and st.session_state.form_fields:
-        st.divider()
-        st.subheader("⬇️ Download Filled PDF")
+                        st.error(data.get("error"))
+                
+                status.update(label="Complete", state="complete", expanded=False)
+                
+                SessionState.add_message("assistant", full_response or "Task complete.", steps)
+                st.rerun()
+                
+            except Exception as e:
+                status.update(label="Critical Error", state="error")
+                st.error(str(e))
+
+    def _process_graph_update(self, data, status, steps, placeholder):
+        """
+        Process LangGraph events and update UI.
         
-        col_download1, col_download2 = st.columns([3, 1])
-        
-        with col_download1:
-            st.info("Request form filling to generate the final PDF")
+        Args:
+            data (Dict): Event data node.
+            status: Status container.
+            steps (List): Steps log.
+            placeholder: Text placeholder.
+        """
+        for node_name, node_output in data.items():
+            status.write(f"**Node**: `{node_name}`")
             
-            with st.expander("🔍 Verify Filled Data (JSON)"):
-                st.json(st.session_state.form_fields)
-        
-        with col_download2:
-            if st.button("📥 Download PDF", type="primary"):
-                try:
-                    pdf_bytes = download_filled_pdf(st.session_state.session_id)
-                    st.download_button(
-                        label="💾 Save PDF",
-                        data=pdf_bytes,
-                        file_name="filled_form.pdf",
-                        mime="application/pdf"
-                    )
-                except Exception as e:
-                    st.error(f"Error downloading PDF: {str(e)}")
+            # Handle Agent Message
+            if node_name == "agent" and "messages" in node_output:
+                messages = node_output["messages"]
+                if messages:
+                    content = messages[-1].get("content")
+                    if content:
+                        placeholder.markdown(content)
+            
+            # Handle Tools
+            elif node_name == "tools":
+                results = node_output.get("tool_results", [])
+                for res in results:
+                    t_name = res.get("name", "tool")
+                    status.write(f"🛠️ Tool: `{t_name}`")
+                    steps.append({"type": "tool", "name": t_name, "details": res})
+                    
+            # Handle State Update
+            elif node_name == "update_state":
+                if "form_fields" in node_output:
+                    # Update local state and increment version
+                    SessionState.update_form_fields(node_output["form_fields"])
+                    status.write("✅ Form data updated from backend!")
+                    steps.append({"type": "log", "content": "✅ Form data updated."})
 
+# --- Main Application ---
 
-
-
-else:
-    st.info("👋 Welcome! The application is ready to connect.")
-    st.error("❌ No active session detected. The backend might be unreachable.")
+def main():
+    """Main application entry point."""
+    st.set_page_config(page_title="AI Form Filler", page_icon="📄", layout="wide")
     
-    col_retry, _ = st.columns([1, 3])
-    with col_retry:
-        if st.button("🔄 Retry Connection", type="primary"):
-            st.rerun()
+    SessionState.initialize()
+    
+    sidebar = Sidebar()
+    sidebar.render()
+    
+    # Initialize Session
+    if not st.session_state.session_id:
+        new_id = BackendAPI.create_session()
+        if new_id:
+            st.session_state.session_id = new_id
+        else:
+            st.warning("⚠️ Backend unreachable. Is it running?")
+            if st.button("Retry"): st.rerun()
+            return
+
+    # Layout
+    col1, col2 = st.columns([1, 1])
+    
+    # Left Column: Upload & Edit
+    with col1:
+        st.subheader("📄 PDF Upload")
+        pdf_file = st.file_uploader("Upload PDF Form", type=["pdf"])
+        
+        if pdf_file and not st.session_state.pdf_uploaded:
+            with st.spinner("Analyzing..."):
+                res = BackendAPI.upload_pdf(st.session_state.session_id, pdf_file)
+                if res and res.get("success"):
+                    SessionState.update_form_fields(res["fields"])
+                    st.session_state.pdf_uploaded = True
+                    st.success(f"Found {res.get('field_count')} fields!")
+                    st.rerun()
+
+        if st.session_state.pdf_uploaded:
+            FormEditor().render()
             
-# Footer
-st.divider()
-st.caption("Powered by LangGraph, LangChain, and OpenAI")
+            # Context Upload
+            st.subheader("📎 Context")
+            ctx_files = st.file_uploader("References", accept_multiple_files=True)
+            if ctx_files:
+                for f in ctx_files:
+                    if st.button(f"Upload {f.name}", key=f.name):
+                        if BackendAPI.upload_context(st.session_state.session_id, f):
+                            st.success(f"Uploaded {f.name}")
+
+            # Generate
+            st.divider()
+            if st.button("🚀 Generate PDF", type="primary"):
+                with st.spinner("Generating..."):
+                    values = {f["name"]: f["value"] for f in st.session_state.form_fields}
+                    if BackendAPI.generate_pdf(st.session_state.session_id, values):
+                        st.success("PDF Generated!")
+                        data = BackendAPI.download_pdf(st.session_state.session_id)
+                        if data:
+                            st.download_button("📥 Download PDF", data, "filled.pdf", "application/pdf")
+
+    # Right Column: Chat
+    with col2:
+        ChatInterface().render()
+
+if __name__ == "__main__":
+    main()

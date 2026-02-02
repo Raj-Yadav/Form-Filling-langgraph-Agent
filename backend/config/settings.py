@@ -5,7 +5,9 @@ from pathlib import Path
 
 
 class Settings(BaseSettings):
-    """Application settings."""
+    """
+    Application settings loaded from environment variables.
+    """
     
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -16,7 +18,6 @@ class Settings(BaseSettings):
     # API Keys
     openai_api_key: str
     llama_cloud_api_key: str = ""
-    # anthropic_api_key: str = "" # Not used
     
     # Paths
     upload_dir: Path = Path("./data/uploads")

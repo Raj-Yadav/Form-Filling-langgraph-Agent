@@ -17,7 +17,11 @@ class SessionManager:
         self.db_path = db_path
     
     async def initialize(self):
-        """Create database schema if it doesn't exist."""
+        """
+        Create database schema if it doesn't exist.
+
+        Ensures the sessions table is created at startup.
+        """
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -32,7 +36,13 @@ class SessionManager:
         logger.info(f"Session database initialized: {self.db_path}")
     
     async def create_session(self, session_id: str, initial_state: Dict[str, Any]):
-        """Create a new session."""
+        """
+        Create a new session.
+
+        Args:
+            session_id (str): Unique identifier for the session.
+            initial_state (Dict[str, Any]): Initial state dictionary.
+        """
         now = datetime.utcnow().isoformat()
         state_json = json.dumps(initial_state)
         
@@ -49,7 +59,15 @@ class SessionManager:
         logger.info(f"Created session: {session_id}")
     
     async def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
-        """Retrieve session state."""
+        """
+        Retrieve session state.
+
+        Args:
+            session_id (str): The session ID.
+
+        Returns:
+            Optional[Dict[str, Any]]: The session state if found, else None.
+        """
         async with aiosqlite.connect(self.db_path) as db:
             async with db.execute(
                 "SELECT state FROM sessions WHERE session_id = ?",
@@ -62,7 +80,13 @@ class SessionManager:
                 return None
     
     async def update_session(self, session_id: str, state: Dict[str, Any]):
-        """Update session state."""
+        """
+        Update session state.
+
+        Args:
+            session_id (str): The session ID.
+            state (Dict[str, Any]): The new state dictionary.
+        """
         now = datetime.utcnow().isoformat()
         state_json = json.dumps(state)
         
@@ -80,7 +104,12 @@ class SessionManager:
         logger.debug(f"Updated session: {session_id}")
     
     async def delete_session(self, session_id: str):
-        """Delete a session."""
+        """
+        Delete a session.
+
+        Args:
+            session_id (str): The session ID to delete.
+        """
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute(
                 "DELETE FROM sessions WHERE session_id = ?",

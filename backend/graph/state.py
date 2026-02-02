@@ -7,40 +7,37 @@ from langgraph.graph import add_messages
 class AgentState(TypedDict):
     """
     Global state for the form filling agent workflow.
-    
-    This state is passed between all nodes in the graph and maintains
-    the complete context of the form filling session.
+
+    Maintains context including messages, PDF data, form fields, and session metadata.
     """
     
-    # Conversation
+    # Conversation history (input/output messages)
     messages: Annotated[List[Dict], add_messages]
     
-    # PDF Form Data
+    # PDF paths
     pdf_path: str
     original_pdf_path: str
     filled_pdf_path: str
-    form_fields: List[Dict[str, Any]]  # [{name, type, value, page, ...}]
     
-    # Context Files
-    context_files: List[Dict[str, str]]  # [{filename, content}]
+    # Form structure and data
+    form_fields: List[Dict[str, Any]]
     
-    # Session
+    # Uploaded context files
+    context_files: List[Dict[str, str]]
+    
+    # Session identifier
     session_id: str
     
-    # Execution Tracking
+    # Current workflow status
     current_operation: Literal[
         "idle", "analyzing", "filling", "parsing_context", "complete"
     ]
     
-    # Tool Results
+    # Execution artifacts
     tool_results: List[Dict[str, Any]]
-    
-    # Intermediate Data
-    extracted_info: Dict[str, Any]  # Key-value pairs extracted from context
-    
-    # Error Handling
+    extracted_info: Dict[str, Any]
     errors: List[str]
     
-    # Metadata
+    # Timestamps
     created_at: str
     updated_at: str

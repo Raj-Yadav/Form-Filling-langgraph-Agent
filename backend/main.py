@@ -4,10 +4,7 @@ import uuid
 from typing import AsyncGenerator
 from datetime import datetime
 from pathlib import Path
-
-# Use PyMuPDF to analyze PDF
 import fitz
-
 from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Request
 from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -46,20 +43,35 @@ app.add_middleware(
 
 # Global instances
 session_manager = SessionManager()
-# Compile graph once at startup
 graph = compile_graph()
 
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialize services on startup."""
+    """
+    Initialize services on startup.
+
+    Purpose:
+        Initializes the session manager and other required services when the application starts.
+    """
     await session_manager.initialize()
     logger.info("FastAPI backend started")
 
 
 @app.post("/sessions", response_model=SessionResponse)
 async def create_session(request: SessionCreate):
-    """Create a new form filling session."""
+    """
+    Create a new form filling session.
+    
+    Purpose:
+        Initializes a new session state with default values.
+
+    Args:
+        request (SessionCreate): The session creation request containing optional session_id.
+
+    Returns:
+        SessionResponse: The created session details.
+    """
     session_id = request.session_id or str(uuid.uuid4())
     
     initial_state = {
@@ -86,9 +98,42 @@ async def create_session(request: SessionCreate):
     )
 
 
+@app.get("/sessions/{session_id}")
+async def get_session(session_id: str):
+    """
+    Get current session state.
+
+    Purpose:
+        Retrieves the current state of a session by ID.
+
+    Args:
+        session_id (str): The ID of the session.
+
+    Returns:
+        dict: The current session state object.
+    """
+    state = await session_manager.get_session(session_id)
+    if not state:
+        raise HTTPException(status_code=404, detail="Session not found")
+        
+    return state
+
+
 @app.post("/sessions/{session_id}/upload-pdf", response_model=PDFUploadResponse)
 async def upload_pdf(session_id: str, file: UploadFile = File(...)):
-    """Upload a PDF form for processing."""
+    """
+    Upload a PDF form for processing.
+
+    Purpose:
+        Uploads and analyzes a PDF form to extract fields.
+
+    Args:
+        session_id (str): The session ID.
+        file (UploadFile): The PDF file to upload.
+
+    Returns:
+        PDFUploadResponse: Response containing upload status and extracted fields.
+    """
     # Validate session
     state = await session_manager.get_session(session_id)
     if not state:
@@ -107,14 +152,8 @@ async def upload_pdf(session_id: str, file: UploadFile = File(...)):
     logger.info(f"Uploaded PDF: {file_path}")
     
     # Analyze PDF
-    # We can invoke the 'analyze_pdf' node directly or replicated logic.
-    # But since nodes return a dict update, let's use the tool directly for simplicity in this endpoint
-    # OR invoke the graph starting at analyze_pdf?
-    # The graph is designed to start at analyze_pdf.
-    
     from .tools.pdf_analyzer import PDFFormAnalyzer
     analyzer = PDFFormAnalyzer()
-    # Note: _arun is async
     result = await analyzer._arun(str(file_path))
     
     if not result.get("success"):
@@ -138,7 +177,19 @@ async def upload_pdf(session_id: str, file: UploadFile = File(...)):
 
 @app.post("/sessions/{session_id}/upload-context")
 async def upload_context_file(session_id: str, file: UploadFile = File(...)):
-    """Upload a context file (PDF, DOCX, PPTX, image)."""
+    """
+    Upload a context file (PDF, DOCX, PPTX, image).
+
+    Purpose:
+        Uploads a reference document to be used for context.
+
+    Args:
+        session_id (str): The session ID.
+        file (UploadFile): The context file.
+
+    Returns:
+        dict: Success status and filename.
+    """
     state = await session_manager.get_session(session_id)
     if not state:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -159,7 +210,6 @@ async def upload_context_file(session_id: str, file: UploadFile = File(...)):
         await f.write(content)
     
     # Add to state (unparsed)
-    # Ensure context_files list exists
     if "context_files" not in state:
         state["context_files"] = []
         
@@ -178,7 +228,18 @@ async def upload_context_file(session_id: str, file: UploadFile = File(...)):
 
 @app.post("/sessions/{session_id}/invoke", response_model=MessageResponse)
 async def invoke_agent(request: MessageRequest):
-    """Invoke the agent with a user message (non-streaming)."""
+    """
+    Invoke the agent with a user message (non-streaming).
+
+    Purpose:
+        Sends a message to the agent and gets a synchronous response.
+
+    Args:
+        request (MessageRequest): The user message request.
+
+    Returns:
+        MessageResponse: The agent's response and updated state.
+    """
     state = await session_manager.get_session(request.session_id)
     if not state:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -189,8 +250,7 @@ async def invoke_agent(request: MessageRequest):
         "content": request.message
     })
     
-    # To run the graph, we need to pass the state.
-    # Note: invoke returns the final state.
+    # Run graph
     result = await graph.ainvoke(state)
     
     # Update session with final state
@@ -200,7 +260,6 @@ async def invoke_agent(request: MessageRequest):
     last_message = ""
     if result["messages"]:
         last_msg = result["messages"][-1]
-        # Handle dict or object
         if hasattr(last_msg, "content"):
             last_message = last_msg.content
         elif isinstance(last_msg, dict):
@@ -217,7 +276,18 @@ async def invoke_agent(request: MessageRequest):
 
 @app.post("/sessions/{session_id}/stream")
 async def stream_agent(request: MessageRequest):
-    """Stream agent execution with real-time updates (SSE)."""
+    """
+    Stream agent execution with real-time updates (SSE).
+
+    Purpose:
+        Streams the agent's execution steps and responses via Server-Sent Events.
+
+    Args:
+        request (MessageRequest): The user message request.
+
+    Returns:
+        StreamingResponse: SSE stream of graph events.
+    """
     
     async def event_generator() -> AsyncGenerator[str, None]:
         """Generate Server-Sent Events."""
@@ -235,7 +305,7 @@ async def stream_agent(request: MessageRequest):
         try:
             from langchain_core.messages import convert_to_messages, ToolMessage, BaseMessage
             
-            # Rehydrate messages and tool_results to objects to ensure graph compatibility
+            # Rehydrate messages and tool_results
             if state.get("messages"):
                 state["messages"] = convert_to_messages(state["messages"])
                 
@@ -243,11 +313,7 @@ async def stream_agent(request: MessageRequest):
                 rehydrated_results = []
                 for res in state["tool_results"]:
                     if isinstance(res, dict):
-                        # Construct ToolMessage from dict
-                        # ToolMessage requires content, tool_call_id
-                        # If we stored it as a dict, we need to map keys back
                         tool_id = res.get("tool_call_id", res.get("id", "unknown")) 
-                        # Artifact might be in there
                         msg = ToolMessage(
                             content=res.get("content", ""),
                             tool_call_id=tool_id,
@@ -261,30 +327,23 @@ async def stream_agent(request: MessageRequest):
 
             # Stream graph execution
             async for event in graph.astream(state, stream_mode="updates"):
-                # event is a dict where key is node name and value is the output of that node
-                
-                # Update local state with the outputs so we can persist it later
                 for node_name, output in event.items():
                     if node_name == "agent":
                         if "messages" in output:
-                            # Convert to objects for state
                             msgs = output["messages"]
                             state["messages"].extend(msgs)
-                            # Convert to dicts for JSON serialization in StreamEvent
                             output["messages"] = [m.model_dump() if hasattr(m, "model_dump") else m.dict() if hasattr(m, "dict") else m for m in msgs]
                     
                     elif node_name == "tools":
                         if "tool_results" in output:
                             state["tool_results"] = output["tool_results"]
                             
-                            # Fallback: Check for PDF filler success directly here 
-                            # because routing might skip update_state_node
+                            # Fallback: Check for PDF filler success directly
                             import json
                             results = output["tool_results"]
                             latest_pdf_path = None
                             
                             for res in reversed(results):
-                                # Check if this result is from pdf_filler
                                 res_name = res.get("name") if isinstance(res, dict) else getattr(res, "name", None)
                                 
                                 if res_name == "pdf_form_filler":
@@ -330,11 +389,8 @@ async def stream_agent(request: MessageRequest):
                             state["form_fields"] = output["form_fields"]
 
                 # Format event as SSE
-                # Ensure all data in event is JSON serializable
-                # LangGraph output usually contains objects (Messages)
                 import json
                 
-                # Helper to recursive serialize
                 def make_serializable(obj):
                     if hasattr(obj, "model_dump"):
                         return obj.model_dump()
@@ -356,8 +412,6 @@ async def stream_agent(request: MessageRequest):
                 yield f"data: {event_data}\n\n"
             
             # Save the final accumulated state to the database
-            # This ensures the download endpoint finds the filled_pdf_path
-            # We must serialize the state (convert objects to dicts) before saving
             serializable_state = make_serializable(state)
             await session_manager.update_session(request.session_id, serializable_state)
             
@@ -374,19 +428,94 @@ async def stream_agent(request: MessageRequest):
         media_type="text/event-stream"
     )
 
+@app.post("/sessions/{session_id}/generate-pdf")
+async def generate_pdf(session_id: str, request: Request):
+    """
+    Generate the final PDF from verified field values.
+
+    Purpose:
+        Uses the PDF Form Filler tool to generate a PDF with the user-verified data.
+
+    Args:
+        session_id (str): The session ID.
+        request (Request): HTTP request containing 'field_values'.
+
+    Returns:
+        dict: Success status and path to the generated PDF.
+    """
+    body = await request.json()
+    field_values = body.get("field_values", {})
+    
+    state = await session_manager.get_session(session_id)
+    if not state:
+        raise HTTPException(status_code=404, detail="Session not found")
+        
+    pdf_path = state.get("pdf_path")
+    if not pdf_path:
+        raise HTTPException(status_code=400, detail="No PDF uploaded for this session")
+        
+    # Generate output path
+    output_path = pdf_path.replace(".pdf", f"_verified_filled.pdf")
+    
+    from .tools.pdf_filler import PDFFormFiller
+    filler = PDFFormFiller()
+    
+    try:
+        result = await filler._arun(
+            pdf_path=pdf_path,
+            field_updates=field_values,
+            output_path=output_path
+        )
+        
+        if result.get("success"):
+            # Update state with new path and values
+            state["filled_pdf_path"] = output_path
+            
+            current_fields = state.get("form_fields", [])
+            for fname, fval in field_values.items():
+                for field in current_fields:
+                    if field["name"] == fname:
+                        field["value"] = fval
+                        break
+            state["form_fields"] = current_fields
+            
+            await session_manager.update_session(session_id, state)
+            
+            return {
+                "success": True, 
+                "message": "PDF generated successfully",
+                "path": output_path
+            }
+        else:
+             raise HTTPException(status_code=500, detail="Failed to fill PDF")
+             
+    except Exception as e:
+        logger.error(f"Error generating PDF: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/sessions/{session_id}/download")
 async def download_filled_pdf(session_id: str):
-    """Download the filled PDF."""
+    """
+    Download the filled PDF.
+
+    Purpose:
+        Serves the generated PDF file for download.
+
+    Args:
+        session_id (str): The session ID.
+
+    Returns:
+        FileResponse: The PDF file.
+    """
     state = await session_manager.get_session(session_id)
     if not state:
         logger.error(f"Download failed: Session {session_id} not found")
         raise HTTPException(status_code=404, detail="Session not found")
     
     filled_pdf_path = state.get("filled_pdf_path")
-    logger.info(f"Download request for session {session_id}. Path in state: {filled_pdf_path}")
     
     if not filled_pdf_path:
-        logger.error(f"Download failed: filled_pdf_path missing in state. Keys present: {list(state.keys())}")
+        logger.error(f"Download failed: filled_pdf_path missing in state.")
         raise HTTPException(status_code=404, detail="Filled PDF path not found in session state")
         
     path_obj = Path(filled_pdf_path)
@@ -403,7 +532,15 @@ async def download_filled_pdf(session_id: str):
 
 @app.get("/health")
 async def health_check():
-    """Health check endpoint."""
+    """
+    Health check endpoint.
+
+    Purpose:
+        Returns the health status of the API.
+    
+    Returns:
+        dict: Status and version information.
+    """
     return {"status": "healthy", "version": "2.0.0"}
 
 
